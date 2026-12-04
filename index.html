@@ -111,11 +111,11 @@ main{max-width:980px;margin:auto;padding:0 12px 36px;display:grid;gap:13px}.card
   <h2>၃။ Beat နဲ့ Bar ချိန်ညှိမှု</h2>
   <div class="fieldgrid">
     <label class="field">Time Signature<select id="meter"><option value="4">4/4</option><option value="3">3/4</option><option value="6">6/8</option><option value="2">2/4</option></select></label>
-    <label class="field">BPM ကို ကိုယ်တိုင်ပြင်ရန်<input id="manualBpm" type="number" min="30" max="260" placeholder="ဥပမာ 96"></label>
+    <label class="field">BPM ကို ကိုယ်တိုင်ပြင်ရန်<input id="manualBpm" type="number" min="30" max="260" step="0.1" placeholder="ဥပမာ 96.5"></label>
     <label class="field">Beat စတင်ချိန် Offset (စက္ကန့်)<input id="beatOffset" type="number" min="-10" max="10" step="0.01" value="0" placeholder="ဥပမာ 0.25"></label>
   </div>
   <div class="controls"><button id="applyBpm">BPM ပြင်ဆင်မယ်</button><button id="halfBpm" class="smallbtn">½x BPM</button><button id="doubleBpm" class="smallbtn">2x BPM</button></div>
-  <div class="controls"><button id="applyBeatOffset">Beat Offset အသုံးပြုမယ်</button><button id="tapBeatOffset">လက်ရှိဖွင့်ချိန်ကို Beat 1 သတ်မှတ်မယ်</button></div>
+  <div class="controls"><button id="applyBeatOffset">Beat Offset အသုံးပြုမယ်</button><button id="nudgeOffsetBack" class="smallbtn">-0.05s</button><button id="nudgeOffsetFwd" class="smallbtn">+0.05s</button><button id="tapBeatOffset">လက်ရှိဖွင့်ချိန်ကို Beat 1 သတ်မှတ်မယ်</button></div>
   <div id="beatInfo" class="sub" style="margin-top:10px">Beat grid မရသေးပါ။</div>
   <p class="sub">မှတ်ချက်: Auto Offset သည် အသံထဲရှိ ထပ်ခါတလဲလဲ onset များမှ Beat 1 အချိန်ကို ခန့်မှန်းထားခြင်းဖြစ်သည်။ 6/8 တွင် dotted-quarter BPM အဖြစ်တွက်ပြီး တစ် Bar ကို ၆ ပိုင်းခွဲပြထားသည်။</p>
   <div class="fieldgrid" style="margin-top:14px">
@@ -571,6 +571,24 @@ function tempo(d,r,meter=4){
       chosen=alt;break;
     }
   }
+
+  // Refine BPM to 0.1 BPM precision so long songs don't drift out of sync.
+  let fineBpm=chosen.bpm,fineBest=-1;
+  for(let b=Math.max(50,chosen.bpm-1.5);b<=Math.min(195,chosen.bpm+1.5);b+=0.1){
+    const rb=Math.round(b*10)/10;
+    const lagF=(60*r)/(rb*hop);
+    const lagI=Math.round(lagF);
+    if(lagI<3||lagI>=x.length/2) continue;
+    let sum=0,a2=0,b2=0;
+    for(let i=lagI+1;i<x.length;i++){
+      const idx=i-lagF,i0=Math.floor(idx),frac=idx-i0;
+      const val=x[i0]*(1-frac)+(x[i0+1]||0)*frac;
+      sum+=x[i]*val;a2+=x[i]*x[i];b2+=val*val;
+    }
+    const sc=sum/Math.sqrt((a2*b2)||1);
+    if(sc>fineBest){fineBest=sc;fineBpm=rb;}
+  }
+  chosen={...chosen,bpm:fineBpm};
 
   // Exact fractional-time phase search within [0, period).
   const period=60/chosen.bpm;
@@ -1437,6 +1455,16 @@ $('applyBeatOffset').onclick=()=>{
   if(!Number.isFinite(v)||v<-10||v>10) return status('Offset ကို -10 မှ +10 စက္ကန့်အတွင်း ထည့်ပါ။');
   applyTimingUpdate('Beat Offset '+v.toFixed(2)+'s ကို အသုံးပြုပြီး Chords ပြန်ညှိပြီးပါပြီ။');
 };
+$('nudgeOffsetBack').onclick=()=>{
+  const v=Math.max(-10,(Number($('beatOffset').value)||0)-0.05);
+  $('beatOffset').value=v.toFixed(2);
+  if(lastResult) $('applyBeatOffset').click();
+};
+$('nudgeOffsetFwd').onclick=()=>{
+  const v=Math.min(10,(Number($('beatOffset').value)||0)+0.05);
+  $('beatOffset').value=v.toFixed(2);
+  if(lastResult) $('applyBeatOffset').click();
+};
 $('tapBeatOffset').onclick=()=>{
   if(!$('player').src) return status('သီချင်းဖိုင်ကို အရင်ထည့်ပါ။');
   $('beatOffset').value=Number($('player').currentTime||0).toFixed(2);
@@ -1446,7 +1474,7 @@ $('applyBpm').onclick=()=>{
   if(!lastResult) return status('အရင်ဆုံး analysis လုပ်ပါ။');
   let b=Number($('manualBpm').value);
   if(!Number.isFinite(b)||b<30||b>260) return status('BPM 30–260 ကြား ထည့်ပါ။');
-  lastResult.bpm=Math.round(b);
+  lastResult.bpm=Math.round(b*10)/10;
   lastResult.style=guess(lastResult.bpm);
   $('metroBpm').value=lastResult.bpm;
   applyTimingUpdate('BPM '+lastResult.bpm+' ဖြင့် Bar နှင့် Chords ပြန်ညှိပြီးပါပြီ။');
@@ -1713,9 +1741,22 @@ $('analyzeSongAI').onclick=async()=>{
 };
 $('transcribeAI').onclick=async()=>{if(!file){$('onlineAIStatus').textContent='အရင်ဆုံး MP3/WAV ဖိုင်ရွေးပါ။';return;}const box=$('onlineAIStatus');box.textContent='AI က အသံမှ စာသားထုတ်နေသည်…';try{const d=await apiJson('/api/transcribe',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});const txt=d.text||d.transcription||'';if(!txt)throw Error('AI က စာသားမပြန်ပေးပါ။');$('lyricsInput').value=txt;lyricRows=txt.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(text=>({text,chord:''}));renderLyricsChordEditor();box.textContent='✅ Lyrics ထုတ်ပြီးပါပြီ။ စာသားကို နားထောင်ပြီး စစ်ဆေးပါ။';}catch(e){box.textContent='❌ '+e.message;}};
 $('suggestChordsAI').onclick=async()=>{const lyrics=$('lyricsInput').value.trim();if(!lyrics){$('onlineAIStatus').textContent='Lyrics ကို အရင်ထည့်ပါ သို့မဟုတ် AI Transcribe ကိုနှိပ်ပါ။';return;}const box=$('onlineAIStatus');box.textContent='AI က Chords အကြံပြုနေသည်…';try{const d=await apiJson('/api/chords',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lyrics,key:lastResult?lastResult.rawKey:'Unknown',style:lastResult?lastResult.style:'Myanmar song'})});let result=d.result;if(typeof result==='string'){try{result=JSON.parse(result.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch(_){result=null;}}if(!result||!Array.isArray(result.lines))throw Error('AI ရလဒ်ပုံစံ မမှန်ပါ။');lyricRows=result.lines.map(line=>({text:String(line.text||''),chord:String(line.chord||'')}));$('lyricsInput').value=lyricRows.map(x=>x.text).join('\n');renderLyricsChordEditor();box.textContent='✅ Chord အကြံပြုချက်ရပါပြီ။ အသံနဲ့တိုက်စစ်ပါ။ '+(result.notes||'');}catch(e){box.textContent='❌ '+e.message;}};
+let playheadRaf=null;
+function startPlayheadLoop(){
+  if(playheadRaf) cancelAnimationFrame(playheadRaf);
+  const tick=()=>{
+    updateTimelinePlayhead();
+    const p=$('player');
+    if(p&&!p.paused&&!p.ended) playheadRaf=requestAnimationFrame(tick);
+    else playheadRaf=null;
+  };
+  playheadRaf=requestAnimationFrame(tick);
+}
 $('player').addEventListener('timeupdate',updateTimelinePlayhead);
-$('player').addEventListener('play',updateTimelinePlayhead);
-$('player').addEventListener('pause',updateTimelinePlayhead);
+$('player').addEventListener('seeked',updateTimelinePlayhead);
+$('player').addEventListener('play',startPlayheadLoop);
+$('player').addEventListener('pause',()=>{if(playheadRaf){cancelAnimationFrame(playheadRaf);playheadRaf=null;}updateTimelinePlayhead();});
+$('player').addEventListener('ended',()=>{if(playheadRaf){cancelAnimationFrame(playheadRaf);playheadRaf=null;}updateTimelinePlayhead();});
 $('player').addEventListener('loadedmetadata',updateTimelinePlayhead);
 $('playToggle').onclick=()=>{const p=$('player');if(p.paused)p.play().catch(()=>{});else p.pause();};
 $('skipBack').onclick=()=>{$('player').currentTime=Math.max(0,$('player').currentTime-10);updateTimelinePlayhead();};
