@@ -807,18 +807,19 @@ function computeAlignedChords(frames,keyStr,grid,duration){
     if(bEnd<=bStart){beatScores.push(null);continue;}
 
     const chroma=Array(12).fill(0),bass=Array(12).fill(0);
-    let wSum=0,rmsSum=0,cnt=0;
+    let wSum=0,rmsSum=0,tonSum=0,cnt=0;
     for(const f of frames){
       const fEnd=f.t+hopSec;
       const ov=Math.min(bEnd,fEnd)-Math.max(bStart,f.t);
       if(ov<=0) continue;
-      // Weight by tonal clarity so snare/hi-hat transients don't corrupt chords.
       const w=ov*(0.25+(f.rms||0)/maxRms)*(f.tonality||1);
       for(let p=0;p<12;p++){chroma[p]+=f.row[p]*w;bass[p]+=f.bass[p]*w;}
-      wSum+=w;rmsSum+=(f.rms||0);cnt++;
+      wSum+=w;rmsSum+=(f.rms||0);tonSum+=(f.tonality||0);cnt++;
     }
     const avgRms=cnt?rmsSum/cnt:0;
-    if(!wSum||avgRms<silenceFloor){beatScores.push(null);continue;}
+    const avgTon=cnt?tonSum/cnt:0;
+    // Skip silent count-ins or pure drum/noise beats without pitched harmony.
+    if(!wSum||avgRms<silenceFloor||avgTon<0.20){beatScores.push(null);continue;}
 
     const cMax=Math.max(...chroma,1e-9),bMax=Math.max(...bass,1e-9);
     const cNorm=chroma.map(v=>v/cMax),bNorm=bass.map(v=>v/bMax);
@@ -853,7 +854,7 @@ function computeAlignedChords(frames,keyStr,grid,duration){
     const curr=beatScores[activeIndices[m]];
     const isBarStart=curr.beatInBar===0;
     const isHalfBar=grid.meter===4?curr.beatInBar===2:(grid.meter===6?curr.beatInBar===3:false);
-    const changePenalty=isBarStart?0.10:(isHalfBar?0.20:0.36);
+    const changePenalty=isBarStart?0.16:(isHalfBar?0.28:0.58);
 
     let bestPrevIdx=0,bestPrevVal=-Infinity;
     for(let p=0;p<nT;p++){
