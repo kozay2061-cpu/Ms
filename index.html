@@ -489,6 +489,32 @@ function mono(b,target=11025,maxSec=480){
   }
   return {data:out,rate:target,seconds:n/target};
 }
+// Chord ခန့်မှန်းရန် signal: stereo ဖြစ်ရင် center (အဆိုသံ အများစု) ကို CHORD_CENTER_KEEP ဖြင့်သာ ထားပါ
+function buildChordAnalysisMono(b,target=11025){
+  const rate=b.sampleRate,len=b.length,step=rate/target,n=Math.floor(len/step);
+  const out=new Float32Array(n);
+  const L=b.getChannelData(0);
+  const R=b.numberOfChannels>1?b.getChannelData(1):L;
+  const isStereo=b.numberOfChannels>1;
+  for(let i=0;i<n;i++){
+    const s=Math.floor(i*step);
+    const e=Math.max(s+1,Math.min(len,Math.floor((i+1)*step)));
+    let acc=0,k=0;
+    for(let j=s;j<e;j++){
+      const l=L[j],r=R[j];
+      if(isStereo){
+        const center=(l+r)*0.5;
+        const side=(l-r)*0.5;
+        acc+=center*CHORD_CENTER_KEEP+side;
+      }else{
+        acc+=l;
+      }
+      k++;
+    }
+    out[i]=acc/(k||1);
+  }
+  return {data:out,rate:target,seconds:n/target};
+}
 
 // Accurate tempo & beat phase estimator with fractional lag, low-band kick/bass flux,
 // half/double-time disambiguation, and silence-aware downbeat offset.
@@ -649,7 +675,6 @@ function power(d,start,size,r,f){
   }
   return Math.max(0,s1*s1+s2*s2-co*s1*s2);
 }
-
 function harmony(d,r){
   const size=2048,hop=1024,frames=[],global=Array(12).fill(0);
   let maxEnergy=0;
@@ -663,13 +688,13 @@ function harmony(d,r){
     for(let m=36;m<=81;m++){
       const f=440*Math.pow(2,(m-69)/12),v=power(d,st,size,r,f);
       const pc=m%12;
-      const w=m<=55?1.15:(m<=74?1.0:0.30);
+      // Melody (အဆိုသံ) နယ်ပယ်ကို လျှော့ပြီး Chord root/third/fifth နယ်ပယ်ကို အလေးပေး
+      const w=m<=67?1.0:(m<=74?0.55:0.20);
       row[pc]+=v*w;
       if(m<=54) bass[pc]+=v*(m<=48?1.25:0.85);
     }
     const peak=Math.max(...row,1e-12);
     const norm=row.map(v=>Math.log1p(8*(v/peak))/Math.log(9));
-    // Suppress overtone bleed (3rd harmonic +7, 5th harmonic +4) from loud roots.
     const clean=norm.map((v,i)=>Math.max(0,v-0.14*norm[(i+5)%12]-0.08*norm[(i+8)%12]));
     const cpeak=Math.max(...clean,1e-12);
     const finalRow=clean.map(v=>v/cpeak);
@@ -677,7 +702,6 @@ function harmony(d,r){
     const bpeak=Math.max(...bass,1e-12);
     const bassNorm=bass.map(v=>Math.log1p(8*(v/bpeak))/Math.log(9));
 
-    // Measure tonal clarity (1 = sharp harmonic peaks, 0 = flat drum/noise burst).
     const mean=finalRow.reduce((a,b)=>a+b,0)/12;
     const tonality=Math.max(0.1,Math.min(1,(1-mean)*1.35));
 
@@ -697,20 +721,28 @@ function harmony(d,r){
 const chordTypes=[
   {suffix:'',ints:[0,4,7],penalty:0},
   {suffix:'m',ints:[0,3,7],penalty:0},
-  {suffix:'7',ints:[0,4,7,10],penalty:0.11},
-  {suffix:'m7',ints:[0,3,7,10],penalty:0.11},
-  {suffix:'maj7',ints:[0,4,7,11],penalty:0.14},
-  {suffix:'sus4',ints:[0,5,7],penalty:0.19},
-  {suffix:'sus2',ints:[0,2,7],penalty:0.21},
-  {suffix:'dim',ints:[0,3,6],penalty:0.18},
-  {suffix:'aug',ints:[0,4,8],penalty:0.24},
-  {suffix:'m7b5',ints:[0,3,6,10],penalty:0.22}
+  {suffix:'7',ints:[0,4,7,10],penalty:0.16},
+  {suffix:'m7',ints:[0,3,7,10],penalty:0.16},
+  {suffix:'maj7',ints:[0,4,7,11],penalty:0.20},
+  {suffix:'sus4',ints:[0,5,7],penalty:0.26},
+  {suffix:'sus2',ints:[0,2,7],penalty:0.28},
+  {suffix:'dim',ints:[0,3,6],penalty:0.26},
+  {suffix:'aug',ints:[0,4,8],penalty:0.32},
+  {suffix:'m7b5',ints:[0,3,6,10],penalty:0.32}
 ];
 const templates=[];
 for(let root=0;root<12;root++) for(const type of chordTypes){
   const tones=type.ints.map(i=>(root+i)%12);
   templates.push({name:names[root]+type.suffix,root,suffix:type.suffix,tones,penalty:type.penalty});
 }
+
+// Chord အတွက် အသံ signal ကို ပြင်ဆင်ခြင်း: center (အဆိုသံ အများစု) ကို လျှော့ပြီး side ကို ထားခြင်း
+// 1.0 ထားရင် ပြင်ဆင်ချက် မပါတော့ပါ
+const CHORD_CENTER_KEEP=0.6;
+// N.C. (Chord မရှိ) state အတွက် ကန့်သတ်ချက်များ
+const NC_TONALITY_MIN=0.30;
+const NC_SCORE_WEAK=0.20;
+const NC_SCORE_BASE=0.0;
 
 function getDiatonicChordSet(keyStr){
   const diatonic=new Set(),borrowed=new Set();
@@ -795,12 +827,14 @@ function computeAlignedChords(frames,keyStr,grid,duration){
   if(!frames||!frames.length||!duration) return [];
   const {diatonic,borrowed}=getDiatonicChordSet(keyStr);
   const maxRms=frames.reduce((m,f)=>Math.max(m,f.rms||0),0)||1e-5;
-  const silenceFloor=maxRms*0.045;
+  const silenceFloor=maxRms*0.15; //ချိန်ရန်//
   const hopSec=frames.length>1?Math.max(0.02,frames[1].t-frames[0].t):0.093;
-
   const totalBeats=Math.min(1200,Math.max(1,Math.ceil(Math.max(0,duration-grid.offset)/grid.cellSec)));
+  const NC=templates.length;
+  const K=NC+1;
   const beatScores=[];
 
+  // 1) Beat တစ်ခုချင်းစီအတွက် chroma/bass score တွက်ခြင်း
   for(let idx=0;idx<totalBeats;idx++){
     const bStart=Math.max(0,grid.offset+idx*grid.cellSec);
     const bEnd=Math.min(duration,grid.offset+(idx+1)*grid.cellSec);
@@ -809,8 +843,7 @@ function computeAlignedChords(frames,keyStr,grid,duration){
     const chroma=Array(12).fill(0),bass=Array(12).fill(0);
     let wSum=0,rmsSum=0,tonSum=0,cnt=0;
     for(const f of frames){
-      const fEnd=f.t+hopSec;
-      const ov=Math.min(bEnd,fEnd)-Math.max(bStart,f.t);
+      const ov=Math.min(bEnd,f.t+hopSec)-Math.max(bStart,f.t);
       if(ov<=0) continue;
       const w=ov*(0.25+(f.rms||0)/maxRms)*(f.tonality||1);
       for(let p=0;p<12;p++){chroma[p]+=f.row[p]*w;bass[p]+=f.bass[p]*w;}
@@ -818,8 +851,9 @@ function computeAlignedChords(frames,keyStr,grid,duration){
     }
     const avgRms=cnt?rmsSum/cnt:0;
     const avgTon=cnt?tonSum/cnt:0;
-    // Skip silent count-ins or pure drum/noise beats without pitched harmony.
-    if(!wSum||avgRms<silenceFloor||avgTon<0.20){beatScores.push(null);continue;}
+
+    // တိတ်ဆိတ်တဲ့ Beat (Intro/count-in) ကို label မပေးဘဲ ကျော်ပါ
+    if(!wSum||avgRms<silenceFloor){beatScores.push(null);continue;}
 
     const cMax=Math.max(...chroma,1e-9),bMax=Math.max(...bass,1e-9);
     const cNorm=chroma.map(v=>v/cMax),bNorm=bass.map(v=>v/bMax);
@@ -832,83 +866,94 @@ function computeAlignedChords(frames,keyStr,grid,duration){
       }
       const bassHit=bNorm[t.root];
       const keyPrior=diatonic.has(t.name)?0.085:(borrowed.has(t.name)?0.035:0);
-      const s=(inside/t.tones.length)*1.20-(outside/(12-t.tones.length))*0.58+bassHit*0.26+keyPrior-t.penalty;
-      return s;
+      return (inside/t.tones.length)*1.20-(outside/(12-t.tones.length))*0.58+bassHit*0.26+keyPrior-t.penalty;
     });
+
+    // N.C. state: harmony မရှင်းလင်းတဲ့ Beat (tonality နိမ့်) မှာ N.C. ကို ရွေးနိုင်အောင် ထည့်ထား
+    scores.push(avgTon<NC_TONALITY_MIN?NC_SCORE_WEAK:NC_SCORE_BASE);
+
     beatScores.push({start:bStart,end:bEnd,beatInBar:idx%grid.cellsPerBar,scores});
   }
 
-  // Viterbi across non-silent beats with beat-position transition penalties.
-  const nT=templates.length;
-  const activeIndices=[];
-  for(let i=0;i<beatScores.length;i++) if(beatScores[i]) activeIndices.push(i);
-  if(!activeIndices.length) return [];
+  // 2) Viterbi: chord state အားလုံး (N.C. အပါအဝင်) ကို ရွေးခြင်း
+  const active=[];
+  for(let i=0;i<beatScores.length;i++) if(beatScores[i]) active.push(i);
+  if(!active.length) return [];
 
-  const dp=Array.from({length:activeIndices.length},()=>new Float64Array(nT));
-  const back=Array.from({length:activeIndices.length},()=>new Int16Array(nT));
+  const dp=Array.from({length:active.length},()=>new Float64Array(K));
+  const back=Array.from({length:active.length},()=>new Int16Array(K));
 
-  const first=beatScores[activeIndices[0]];
-  for(let k=0;k<nT;k++) dp[0][k]=first.scores[k];
+  const first=beatScores[active[0]];
+  for(let k=0;k<K;k++) dp[0][k]=first.scores[k];
 
-  for(let m=1;m<activeIndices.length;m++){
-    const curr=beatScores[activeIndices[m]];
+  for(let m=1;m<active.length;m++){
+    const curr=beatScores[active[m]];
     const isBarStart=curr.beatInBar===0;
     const isHalfBar=grid.meter===4?curr.beatInBar===2:(grid.meter===6?curr.beatInBar===3:false);
-    const changePenalty=isBarStart?0.16:(isHalfBar?0.28:0.58);
+    // Chord ပြောင်းလဲမှု ခက်ခက်ခဲခဲ: ဘားအစမှာသာ ပြောင်းရလွယ်အောင်
+    const changePenalty=isBarStart?0.30:(isHalfBar?0.45:0.9);
 
-    let bestPrevIdx=0,bestPrevVal=-Infinity;
-    for(let p=0;p<nT;p++){
-      if(dp[m-1][p]>bestPrevVal){bestPrevVal=dp[m-1][p];bestPrevIdx=p;}
-    }
+    let bestPrev=0;
+    for(let p=1;p<K;p++) if(dp[m-1][p]>dp[m-1][bestPrev]) bestPrev=p;
+    const bestVal=dp[m-1][bestPrev];
 
-    for(let k=0;k<nT;k++){
+    for(let k=0;k<K;k++){
       const stay=dp[m-1][k];
-      const sw=bestPrevVal-changePenalty;
+      const sw=bestVal-changePenalty;
       if(stay>=sw){
         dp[m][k]=stay+curr.scores[k];
         back[m][k]=k;
       }else{
         dp[m][k]=sw+curr.scores[k];
-        back[m][k]=bestPrevIdx;
+        back[m][k]=bestPrev;
       }
     }
   }
 
+  const last=active.length-1;
   let bestLast=0;
-  for(let k=1;k<nT;k++) if(dp[activeIndices.length-1][k]>dp[activeIndices.length-1][bestLast]) bestLast=k;
+  for(let k=1;k<K;k++) if(dp[last][k]>dp[last][bestLast]) bestLast=k;
 
-  const path=new Int16Array(activeIndices.length);
-  path[activeIndices.length-1]=bestLast;
-  for(let m=activeIndices.length-2;m>=0;m--) path[m]=back[m+1][path[m+1]];
+  const path=new Int16Array(active.length);
+  path[last]=bestLast;
+  for(let m=last-1;m>=0;m--) path[m]=back[m+1][path[m+1]];
 
-  // Build per-beat labeled array, then suppress isolated 1-beat glitches inside a bar.
-  const beatLabels=new Array(beatScores.length).fill(null);
-  for(let m=0;m<activeIndices.length;m++){
-    const idx=activeIndices[m];
-    const b=beatScores[idx];
-    const k=path[m];
-    const sorted=[...b.scores].sort((a,c)=>c-a);
-    const conf=Math.max(25,Math.min(98,Math.round(55+(b.scores[k]-sorted[1])*160)));
-    beatLabels[idx]={name:templates[k].name,start:b.start,end:b.end,confidence:conf};
-  }
-
-  for(let i=1;i<beatLabels.length-1;i++){
-    if(beatLabels[i]&&beatLabels[i-1]&&beatLabels[i+1]&&
-       beatLabels[i-1].name===beatLabels[i+1].name&&
-       beatLabels[i].name!==beatLabels[i-1].name){
-      beatLabels[i].name=beatLabels[i-1].name;
-      beatLabels[i].confidence=Math.round((beatLabels[i-1].confidence+beatLabels[i+1].confidence)/2);
+  // 3) Minimum run: Chord ၂ Beat အောက် ဆက်တိုက်ပေါ်တာကို ယခင် Chord နဲ့ ပေါင်း
+  //    (Bar အစမှ စတဲ့ ပြောင်းလဲမှုကိုတော့ ထိန်းထား)
+  const MIN_RUN=2;
+  let runStart=0;
+  for(let m=1;m<=active.length;m++){
+    if(m===active.length||path[m]!==path[runStart]){
+      const len=m-runStart;
+      const startsBar=beatScores[active[runStart]].beatInBar===0;
+      if(len<MIN_RUN&&!startsBar&&runStart>0){
+        const prevLabel=path[runStart-1];
+        for(let q=runStart;q<m;q++) path[q]=prevLabel;
+      }
+      runStart=m;
     }
   }
 
-  // Merge adjacent identical chords into clean segments.
+  // 4) Beat label များ ဆောက်ခြင်း (N.C. = null → segment ခွဲမည်)
+  const beatLabels=new Array(beatScores.length).fill(null);
+  for(let m=0;m<active.length;m++){
+    const idx=active[m];
+    const b=beatScores[idx];
+    const k=path[m];
+    if(k===NC) continue;
+    const other=Math.max(...b.scores.filter((_,j)=>j!==k));
+    const conf=Math.max(25,Math.min(98,Math.round(50+(b.scores[k]-other)*150)));
+    beatLabels[idx]={name:templates[k].name,start:b.start,end:b.end,confidence:conf};
+  }
+
+  // 5) ဆက်တိုက် Chord တူတာများကို segment တစ်ခုအဖြစ် ပေါင်း
   const out=[];
   for(const bl of beatLabels){
     if(!bl) continue;
-    const last=out[out.length-1];
-    if(last&&last.name===bl.name&&Math.abs(last.end-bl.start)<0.05){
-      last.end=bl.end;
-      last.confidence=Math.round((last.confidence+bl.confidence)/2);
+    const prev=out[out.length-1];
+    if(prev&&prev.name===bl.name&&Math.abs(prev.end-bl.start)<0.05){
+      prev.end=bl.end;
+      prev.confidence=Math.round((prev.confidence+bl.confidence)/2);
     }else{
       out.push({...bl});
     }
@@ -942,23 +987,89 @@ function chordForInterval(start,end){
   return best?{name:best[0],confidence:Math.round(best[1].confidence)}:null;
 }
 
+// ===== Beat-map အခြေခံ cell helper များ =====
+function gridInfo(){
+  const g=getGridTiming();
+  const r=lastResult;
+  if(r&&r.beatTimes&&r.beatTimes.length>1){
+    return {v5:true,bt:r.beatTimes,ph:r.downbeatPhase||0,cellsPerBar:r.beatsPerBar||g.cellsPerBar,g};
+  }
+  return {v5:false,g,cellsPerBar:g.cellsPerBar};
+}
+
+// c = downbeat (Bar 1 Beat 1) ကနေ စတွက်သော cell index
+function cellBounds(c){
+  const G=gridInfo();
+  if(G.v5){
+    const i=G.ph+c;
+    if(i<0||i>=G.bt.length-1) return null;
+    return {start:G.bt[i],end:G.bt[i+1]};
+  }
+  const s=G.g.offset+c*G.g.cellSec;
+  return {start:s,end:s+G.g.cellSec};
+}
+
+function cellCount(){
+  const G=gridInfo();
+  if(G.v5) return Math.max(0,G.bt.length-1-G.ph);
+  return Math.max(0,Math.ceil((lastResult.duration-G.g.offset)/G.g.cellSec));
+}
+
 function getBarBeatChords(barIndex,grid,clipStart=0,clipEnd=lastResult.duration){
-  const items=[];
-  for(let beat=0;beat<grid.cellsPerBar;beat++){
-    const cellStart=grid.offset+(barIndex*grid.cellsPerBar+beat)*grid.cellSec;
-    const cellEnd=cellStart+grid.cellSec;
-    const start=Math.max(0,clipStart,cellStart);
-    const end=Math.min(lastResult.duration,clipEnd,cellEnd);
+  const G=gridInfo(),items=[];
+  for(let beat=0;beat<G.cellsPerBar;beat++){
+    const bd=cellBounds(barIndex*G.cellsPerBar+beat);
+    if(!bd){items.push(null);continue;}
+    const start=Math.max(0,clipStart,bd.start);
+    const end=Math.min(lastResult.duration,clipEnd,bd.end);
     items.push(end>start?chordForInterval(start,end):null);
   }
   return items;
 }
 
+// Section တစ်ခုအတွက် Bar အလိုက် Chord (beat map အပေါ် အခြေခံ)
+function getSectionBarItems(s){
+  const G=gridInfo(),cpb=G.cellsPerBar,dur=lastResult.duration;
+  const bars=Math.ceil(cellCount()/cpb),items=[];
+  for(let b=0;b<bars;b++){
+    const cells=[];
+    for(let k=0;k<cpb;k++){
+      const bd=cellBounds(b*cpb+k);
+      if(!bd||bd.start>=dur||bd.end<=s.start||bd.start>=s.end){cells.push(null);continue;}
+      const ch=chordForInterval(Math.max(0,bd.start),Math.min(dur,bd.end));
+      cells.push(ch?transposeChord(ch.name,currentPitch):null);
+    }
+    const compact=cells.filter(Boolean).filter((ch,i,arr)=>i===0||ch!==arr[i-1]);
+    if(compact.length) items.push({barNo:b+1,chords:compact});
+  }
+  return items;
+}
+
+
+function setUniformBeatMap(){
+  const g=getGridTiming();
+  const cell=g.cellSec;
+  const pre=Math.max(0,Math.floor(g.offset/cell));
+  const t0=g.offset-pre*cell;
+  const n=Math.ceil((lastResult.duration-t0)/cell)+pre+2;
+  const bt=[];
+  for(let i=0;i<=n;i++) bt.push(+(t0+i*cell).toFixed(4));
+  lastResult.beatTimes=bt;
+  lastResult.beatsPerBar=g.cellsPerBar;
+  lastResult.downbeatPhase=pre;
+}
+
 function recomputeChordsForGrid(){
   if(!lastResult||!lastHarmonyFrames.length) return;
-  const g=getGridTiming();
-  lastResult.chords=computeAlignedChords(lastHarmonyFrames,lastResult.rawKey,g,lastResult.duration);
+  setUniformBeatMap();
+  lastResult.chords=computeChordsOnBeats(
+    lastHarmonyFrames,
+    lastResult.rawKey,
+    {beatTimes:lastResult.beatTimes,beatsPerBar:lastResult.beatsPerBar,downbeatPhase:lastResult.downbeatPhase},
+    lastResult.duration
+  );
 }
+
 
 function updateBars(){
   if(!lastResult) return;
@@ -1112,52 +1223,36 @@ function renderSections(){
 
     div.append(fields);
 
-    if(lastResult&&g&&g.barSec>0){
-      const startBarIdx=Math.max(0,Math.floor((s.start-g.offset)/g.barSec));
-      const endBarIdx=Math.max(startBarIdx,Math.ceil((s.end-g.offset)/g.barSec)-1);
-      const barItems=[];
+        const barItems=lastResult?getSectionBarItems(s):[];
+    if(barItems.length){
+      const barHint=document.createElement('div');
+      barHint.className='sub';
+      barHint.style.marginTop='8px';
+      barHint.style.lineHeight='1.6';
 
-      for(let b=startBarIdx;b<=endBarIdx;b++){
-        const barStart=g.offset+b*g.barSec;
-        const barEnd=barStart+g.barSec;
-        if(barEnd<=s.start||barStart>=s.end) continue;
-        const beatChords=getBarBeatChords(b,g)
-          .map(ch=>ch&&transposeChord(ch.name,currentPitch))
-          .filter(Boolean);
-        const compact=beatChords.filter((ch,idx)=>idx===0||ch!==beatChords[idx-1]);
-        if(compact.length) barItems.push({barNo:b+1,chords:compact});
-      }
+      const textSpan=document.createElement('span');
+      textSpan.textContent='Bar အလိုက် Chord: '+barItems.map(item=>`Bar ${item.barNo}: ${item.chords.join(' → ')}`).join('  |  ')+' ';
 
-      if(barItems.length){
-        const barHint=document.createElement('div');
-        barHint.className='sub';
-        barHint.style.marginTop='8px';
-        barHint.style.lineHeight='1.6';
-
-        const textSpan=document.createElement('span');
-        textSpan.textContent='Bar အလိုက် Chord: '+barItems.map(item=>`Bar ${item.barNo}: ${item.chords.join(' → ')}`).join('  |  ')+' ';
-
-        const applyBtn=document.createElement('button');
-        applyBtn.type='button';
-        applyBtn.className='smallbtn';
-        applyBtn.style.marginLeft='6px';
-        applyBtn.textContent='ဒီ Bar Chord များ ထည့်မယ်';
-        applyBtn.onclick=()=>{
-          const seq=[];
-          for(const item of barItems){
-            for(const chord of item.chords){
-              if(seq[seq.length-1]!==chord) seq.push(chord);
-            }
+      const applyBtn=document.createElement('button');
+      applyBtn.type='button';
+      applyBtn.className='smallbtn';
+      applyBtn.style.marginLeft='6px';
+      applyBtn.textContent='ဒီ Bar Chord များ ထည့်မယ်';
+      applyBtn.onclick=()=>{
+        const seq=[];
+        for(const item of barItems){
+          for(const chord of item.chords){
+            if(seq[seq.length-1]!==chord) seq.push(chord);
           }
-          s.chordText=seq.join(' – ');
-          s.manualChords=true;
-          chordInput.value=s.chordText;
-          renderBarChords();
-        };
+        }
+        s.chordText=seq.join(' – ');
+        s.manualChords=true;
+        chordInput.value=s.chordText;
+        renderBarChords();
+      };
 
-        barHint.append(textSpan,applyBtn);
-        div.append(barHint);
-      }
+      barHint.append(textSpan,applyBtn);
+      div.append(barHint);
     }
 
     box.append(div);
@@ -1174,20 +1269,19 @@ function renderChordTimeline(){
     ticks.innerHTML='';
     return;
   }
-  const dur=Math.max(.1,lastResult.duration),g=getGridTiming();
-  const bars=Math.min(300,Math.max(1,Math.ceil(Math.max(0,dur-g.offset)/g.barSec)));
+  const dur=Math.max(.1,lastResult.duration),G=gridInfo(),cpb=G.cellsPerBar;
+  const bars=Math.min(300,Math.max(1,Math.ceil(cellCount()/cpb)));
   track.style.width='100%';
   track.innerHTML='';
   ticks.innerHTML='';
-
   let lastSecName=null;
 
   for(let b=0;b<bars;b++){
-    const barStart=g.offset+b*g.barSec;
-    const barEnd=barStart+g.barSec;
+    const first=cellBounds(b*cpb),last=cellBounds(b*cpb+cpb-1);
+    const barStart=first?first.start:0;
+    const barEnd=last?last.end:barStart;
 
-    // Show section badge only once when entering a new section.
-    const sec=sections.find(sec=>sec.start<barEnd&&sec.end>barStart);
+    const sec=sections.find(s=>s.start<barEnd&&s.end>barStart);
     if(sec&&sec.name!==lastSecName){
       lastSecName=sec.name;
       const label=document.createElement('div');
@@ -1204,7 +1298,6 @@ function renderChordTimeline(){
     const row=document.createElement('div');
     row.className='barRow';
     row.dataset.bar=String(b+1);
-
     const number=document.createElement('div');
     number.className='barNumber';
     number.textContent=String(b+1);
@@ -1212,52 +1305,52 @@ function renderChordTimeline(){
 
     const cells=document.createElement('div');
     cells.className='barCells';
-    cells.style.setProperty('--beats',g.cellsPerBar);
+    cells.style.setProperty('--beats',cpb);
 
-    let prevBarBeatChord=null;
-    for(let beat=0;beat<g.cellsPerBar;beat++){
-      const t=g.offset+(b*g.cellsPerBar+beat)*g.cellSec;
+    let prevSpelled=null;
+    for(let beat=0;beat<cpb;beat++){
+      const c=b*cpb+beat,bd=cellBounds(c);
       const cell=document.createElement('button');
       cell.type='button';
       cell.className='beatCell';
-      cell.dataset.time=String(t);
-      cell.dataset.cellIndex=String(b*g.cellsPerBar+beat);
+      cell.dataset.cellIndex=String(c);
 
-      const beatChord=t<dur?chordForInterval(Math.max(0,t),Math.min(dur,t+g.cellSec)):null;
+      const valid=!!bd&&bd.start>=0&&bd.start<dur;
+      const beatChord=valid?chordForInterval(bd.start,Math.min(dur,bd.end)):null;
       if(beatChord){
         const spelled=transposeChord(beatChord.name,currentPitch);
         cell.classList.add('hasChord');
-        if(beat===0||spelled!==prevBarBeatChord){
+        if(beat===0||spelled!==prevSpelled){
           cell.classList.add('chordChange');
           cell.textContent=spelled;
         }else{
           cell.classList.add('chordHold');
           cell.textContent='/';
         }
-        prevBarBeatChord=spelled;
+        prevSpelled=spelled;
         cell.title=spelled+' · Bar '+(b+1)+' · Beat '+(beat+1)+' · ယုံကြည်မှု '+beatChord.confidence+'%';
       }else{
-        prevBarBeatChord=null;
+        prevSpelled=null;
         cell.textContent='—';
-        cell.setAttribute('aria-label','Bar '+(b+1)+', Beat '+(beat+1)+' · Chord မတွေ့ပါ');
       }
 
       const beatNo=document.createElement('small');
       beatNo.textContent=String(beat+1);
       cell.append(beatNo);
 
-      if(t>=0&&t<dur){
+      if(valid){
+        cell.dataset.time=String(bd.start);
         cell.onclick=()=>{
           if(editChordsMode){
-            editingBeatTarget={bar:b+1,beat:beat+1,start:Math.max(0,t),end:Math.min(dur,t+g.cellSec),barStart:Math.max(0,barStart),barEnd:Math.min(dur,barEnd)};
-            $('editTargetLabel').textContent='Bar '+(b+1)+' · Beat '+(beat+1)+' ('+fmt(t)+')';
+            editingBeatTarget={bar:b+1,beat:beat+1,start:Math.max(0,bd.start),end:Math.min(dur,bd.end),barStart:Math.max(0,barStart),barEnd:Math.min(dur,barEnd)};
+            $('editTargetLabel').textContent='Bar '+(b+1)+' · Beat '+(beat+1)+' ('+fmt(bd.start)+')';
             $('editChordInput').value=beatChord?transposeChord(beatChord.name,currentPitch):'';
             $('chordEditPanel').style.display='block';
             $('editChordInput').focus();
             return;
           }
           const a=$('player');
-          a.currentTime=Math.min(t,Math.max(0,dur-.05));
+          a.currentTime=Math.min(bd.start,Math.max(0,dur-.05));
           a.play().catch(()=>{});
         };
       }else{
@@ -1265,12 +1358,11 @@ function renderChordTimeline(){
       }
       cells.append(cell);
     }
-
     row.append(cells);
     track.append(row);
   }
 
-  ticks.innerHTML='<span>အကွက်ကိုနှိပ်၍ နားထောင်နိုင်သည်</span><span>'+bars+' Bars · '+(g.meter===6?'6/8':g.meter+'/4')+' · Offset '+g.offset.toFixed(2)+'s</span>';
+  ticks.innerHTML='<span>အကွက်ကိုနှိပ်၍ နားထောင်နိုင်သည်</span><span>'+bars+' Bars · '+(G.g.meter===6?'6/8':G.g.meter+'/4')+(G.v5?' · Beat map: အသံအပေါ်အခြေခံ':' · Offset '+G.g.offset.toFixed(2)+'s')+'</span>';
   updateTimelinePlayhead();
 }
 
@@ -1282,26 +1374,37 @@ function updateTimelinePlayhead(){
   $('playToggle').textContent=p.paused?'▶ Play':'⏸ Pause';
   drawWaveProgress();
   if(!lastResult||!lastResult.duration) return;
-  const g=getGridTiming(),relative=p.currentTime-g.offset;
-  if(relative<0){
-    document.querySelectorAll('#chordTimeline .beatCell.activeBeat').forEach(el=>el.classList.remove('activeBeat'));
+
+  const G=gridInfo();
+  let cellIndex=-1;
+  if(G.v5){
+    if(p.currentTime>=G.bt[G.ph]) cellIndex=beatIndexAt(p.currentTime)-G.ph;
+  }else{
+    const rel=p.currentTime-G.g.offset;
+    if(rel>=0) cellIndex=Math.floor(rel/G.g.cellSec);
+  }
+
+  document.querySelectorAll('#chordTimeline .beatCell').forEach(cell=>{
+    cell.classList.toggle('activeBeat',Number(cell.dataset.cellIndex)===cellIndex);
+  });
+
+  if(cellIndex<0){
     $('currentBarBeat').textContent='Intro / Pickup';
     $('currentChord').textContent='—';
-    $('chordShape').textContent='Beat 1 မရောက်သေးပါ (Offset '+g.offset.toFixed(2)+'s)';
+    $('chordShape').textContent='Beat 1 မရောက်သေးပါ (Offset '+G.g.offset.toFixed(2)+'s)';
     return;
   }
-  const cellIndex=Math.floor(relative/g.cellSec),bar=Math.floor(cellIndex/g.cellsPerBar)+1,beat=(cellIndex%g.cellsPerBar)+1;
-  document.querySelectorAll('#chordTimeline .beatCell').forEach(cell=>{
-    const idx=Number(cell.dataset.cellIndex);
-    cell.classList.toggle('activeBeat',idx===cellIndex&&p.currentTime<lastResult.duration);
-  });
-  $('currentBarBeat').textContent='Bar '+bar+' · '+(g.meter===6?'6/8 Beat ':'Beat ')+beat;
+
+  const cpb=G.cellsPerBar,bar=Math.floor(cellIndex/cpb)+1,beat=(cellIndex%cpb)+1;
+  $('currentBarBeat').textContent='Bar '+bar+' · '+(G.g.meter===6?'6/8 Beat ':'Beat ')+beat;
+
   const active=(lastResult.chords||[]).find(c=>p.currentTime>=c.start&&p.currentTime<c.end);
   const sounding=active?transposeChord(active.name,currentPitch):'—';
   $('currentChord').textContent=sounding;
   const capo=Number($('capoSelect').value)||0;
   $('chordShape').textContent=active?'ယုံကြည်မှု '+(active.confidence??'—')+'% · '+(capo?'Capo '+capo+' · Shape '+transposeChord(sounding,-capo):'Guitar chord: '+sounding):'Chord မတွေ့သေးပါ';
 }
+
 
 function drawWaveform(){
   const canvas=$('waveform');if(!canvas||!audioBuffer) return;
@@ -1347,17 +1450,32 @@ function render(){
   renderChordTimeline();
 }
 
+function makeGrid(bpm,meter,offset){
+  const cellSec=meter===6?20/bpm:60/bpm;
+  return {
+    bpm,meter,offset,cellSec,
+    barSec:meter===6?120/bpm:cellSec*meter,
+    cellsPerBar:meter
+  };
+}
+
 $('analyze').onclick=async()=>{
   if(!file) return status('သီချင်းဖိုင် မရှိပါ။');
   $('analyze').disabled=true;
   status('အသံဖိုင်ကို ခွဲခြမ်းစိတ်ဖြာနေသည်…',20);
   try{
-    let b=await getAudioBufferForAnalysis();
+    const b=await getAudioBufferForAnalysis();
     drawWaveform();
-    let m=mono(b);
-    let meterVal=Number($('meter').value)||4;
-    let t=tempo(m.data,m.rate,meterVal);
-    let h=harmony(m.data,m.rate);
+    const meterVal=Number($('meter').value)||4;
+
+    // BPM / Beat phase အတွက် full-band mono (အတိုင်းအတာ အပြည့်)
+    const full=mono(b,11025,Infinity);
+    const t=tempo(full.data,full.rate,meterVal);
+
+    // Chord အတွက် Vocal လျှော့ထားတဲ့ signal + သီချင်းအပြည့်
+    status('Chord အတွက် အသံကို ပြင်ဆင်နေသည်…',45);
+    const chordSig=buildChordAnalysisMono(b,11025);
+    const h=harmony(chordSig.data,chordSig.rate);
     lastHarmonyFrames=h.frames;
 
     const refinedOffset=refineDownbeatOffset(lastHarmonyFrames,t.bpm,Number(t.offset||0),meterVal,b.duration);
@@ -1365,8 +1483,8 @@ $('analyze').onclick=async()=>{
     $('metroBpm').value=t.bpm;
     $('beatOffset').value=Number(refinedOffset||0).toFixed(2);
 
-    const grid={bpm:t.bpm,meter:meterVal,offset:Number(refinedOffset||0),cellSec:meterVal===6?20/t.bpm:60/t.bpm,barSec:meterVal===6?120/t.bpm:(60/t.bpm)*meterVal,cellsPerBar:meterVal};
-    let cs=computeAlignedChords(lastHarmonyFrames,h.key,grid,b.duration);
+    const grid=makeGrid(t.bpm,meterVal,Number(refinedOffset||0));
+    const cs=computeAlignedChords(lastHarmonyFrames,h.key,grid,b.duration);
 
     lastResult={
       filename:file.name,
@@ -1377,11 +1495,11 @@ $('analyze').onclick=async()=>{
       keyConfidence:h.confidence,
       chords:cs,
       style:guess(t.bpm),
-      analyzedSeconds:m.seconds
+      analyzedSeconds:full.seconds
     };
 
     if(!sections.length&&b.duration>0){
-      let dur=b.duration;
+      const dur=b.duration;
       sections=[
         {name:'Intro',start:0,end:dur*0.12,key:h.key,chordText:'',manualChords:false},
         {name:'Verse 1',start:dur*0.12,end:dur*0.35,key:h.key,chordText:'',manualChords:false},
@@ -1392,10 +1510,11 @@ $('analyze').onclick=async()=>{
       ];
       $('sectionEnd').value=Math.min(20,b.duration).toFixed(1);
     }
+
     render();
     $('analyzeSongAI').disabled=false;
     $('export').disabled=false;
-    status('✅ Analysis ပြီးပါပြီ။ Beat/Bar Timing နှင့် Key-aware Chords များကို ညှိပြီးပါပြီ။',100);
+    status('✅ Analysis ပြီးပါပြီ။ Vocal လျှော့ထားသော အသံဖြင့် Chord များကို ခန့်မှန်းပြီးပါပြီ။',100);
   }catch(e){
     status('❌ Error: '+e.message,0);
   }finally{
