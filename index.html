@@ -2569,6 +2569,45 @@ function loadSheetLinesAuto() {
   }
 }
 
+let sheetUndoStack = [];
+let sheetFocusIdx = null;
+function pushSheetUndo() {
+  sheetUndoStack.push(JSON.stringify(sheetLines));
+  if (sheetUndoStack.length > 40) sheetUndoStack.shift();
+}
+function undoSheetEdit() {
+  if (!sheetUndoStack.length) return;
+  sheetLines = JSON.parse(sheetUndoStack.pop());
+  saveSheetLinesAuto();
+  renderSheetEditor();
+}
+function addSheetLineAfter(idx) {
+  pushSheetUndo();
+  sheetLines.splice(idx + 1, 0, { type: 'line', chord: '', text: '' });
+  sheetFocusIdx = idx + 1;
+  saveSheetLinesAuto();
+  renderSheetEditor();
+}
+function addSheetSection() {
+  const name = (prompt('Section နာမည် (ဥပမာ - Intro, Verse, Chorus, Solo)', 'Verse') || '').trim();
+  if (!name) return;
+  pushSheetUndo();
+  sheetLines.push({ type: 'section', section: name });
+  sheetLines.push({ type: 'line', chord: '', text: '' });
+  sheetFocusIdx = sheetLines.length - 1;
+  saveSheetLinesAuto();
+  renderSheetEditor();
+}
+function sheetBtn(label, title, onclick, css) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.title = title;
+  b.style.cssText = 'padding:6px 10px;font-size:13px;border-radius:8px;border:1px solid #3b4a52;background:#1b252a;color:#e5e7eb;cursor:pointer;' + (css || '');
+  b.onclick = onclick;
+  return b;
+}
+
 function renderSheetEditor() {
   const outEl = $('chordSheetOutput');
   if (!outEl) return;
@@ -2577,8 +2616,21 @@ function renderSheetEditor() {
   outEl.contentEditable = 'false';
   outEl.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin-top:16px;padding:18px 16px;background:#0f1416;border:1px solid #2a2a30;border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:15px;line-height:1.4;color:#e5e7eb;overflow-x:auto;min-height:55vh;max-height:none;';
 
+  // Toolbar: undo + add line + add section
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;';
+  const undoBtn = sheetBtn('↶ ပြန်ထည့်' + (sheetUndoStack.length ? ' (' + sheetUndoStack.length + ')' : ''), 'နောက်ဆုံး ဖျက်/ထည့်ခဲ့တာကို ပြန်ရုပ်သိမ်းမည်', undoSheetEdit);
+  if (!sheetUndoStack.length) { undoBtn.disabled = true; undoBtn.style.opacity = '.4'; undoBtn.style.cursor = 'default'; }
+  bar.appendChild(undoBtn);
+  bar.appendChild(sheetBtn('+ စာကြောင်းအသစ်', 'အောက်ဆုံးမှာ စာကြောင်းအသစ် ထည့်မည်', () => addSheetLineAfter(sheetLines.length - 1)));
+  bar.appendChild(sheetBtn('+ Section', 'Intro / Verse / Chorus စသည် ထည့်မည်', addSheetSection));
+  outEl.appendChild(bar);
+
   if (!sheetLines.length) {
-    outEl.innerHTML = '<p class="sub">စာကြောင်း မရှိသေးပါ။</p>';
+    const emp = document.createElement('p');
+    emp.className = 'sub';
+    emp.textContent = 'စာကြောင်း မရှိသေးပါ။ အပေါ်က + ခလုတ်နဲ့ ထည့်နိုင်ပါတယ်။';
+    outEl.appendChild(emp);
     return;
   }
 
@@ -2597,6 +2649,7 @@ function renderSheetEditor() {
       del.title = 'ဤ section တစ်ခုလုံး ဖျက်မည်';
       del.style.cssText = 'padding:3px 8px;font-size:11px;border-radius:6px;border:1px solid #5b2a2a;background:#3a1515;color:#fca5a5;cursor:pointer;';
       del.onclick = () => {
+        pushSheetUndo();
         // delete this section and following lines until next section
         let end = idx + 1;
         while (end < sheetLines.length && sheetLines[end].type !== 'section') end++;
@@ -2605,7 +2658,9 @@ function renderSheetEditor() {
         renderSheetEditor();
       };
 
+      const addIn = sheetBtn('+', 'ဤ section ထဲ စာကြောင်းအသစ် ထည့်မည်', () => addSheetLineAfter(idx), 'padding:3px 10px;font-size:13px;');
       secWrap.appendChild(sec);
+      secWrap.appendChild(addIn);
       secWrap.appendChild(del);
       outEl.appendChild(secWrap);
       return;
@@ -2643,13 +2698,20 @@ function renderSheetEditor() {
     del.title = 'ဤစာကြောင်း ဖျက်မည်';
     del.style.cssText = 'padding:2px 8px;font-size:14px;border-radius:6px;border:1px solid #444;background:#1f1f24;color:#f87171;cursor:pointer;line-height:1.2;margin-top:2px;';
     del.onclick = () => {
+      pushSheetUndo();
       sheetLines.splice(idx, 1);
       saveSheetLinesAuto();
       renderSheetEditor();
     };
 
+    const addBtn = sheetBtn('+', 'ဤစာကြောင်းအောက်မှာ စာကြောင်းအသစ် ထည့်မည်', () => addSheetLineAfter(idx), 'padding:2px 8px;font-size:14px;line-height:1.2;');
+    const btnCol = document.createElement('div');
+    btnCol.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
+    btnCol.appendChild(del);
+    btnCol.appendChild(addBtn);
+    if (sheetFocusIdx === idx) { sheetFocusIdx = null; setTimeout(() => { chordLine.focus(); chordLine.scrollIntoView({block:'center'}); }, 30); }
     block.appendChild(textCol);
-    block.appendChild(del);
+    block.appendChild(btnCol);
     outEl.appendChild(block);
   });
 
@@ -2675,18 +2737,26 @@ function sheetLinesToPlainText() {
 
 function sheetLinesToPrintHTML() {
   const parts = [];
+  let label = '', pad = '', first = false;
   sheetLines.forEach(row => {
     if (row.type === 'section') {
-      parts.push(`<div class="sheet-section">[${escHtml(row.section)}]</div>`);
+      label = '[' + row.section + '] - ';
+      pad = ' '.repeat(label.length);
+      first = true;
       return;
     }
-    // One <pre> pair keeps chord spaces exactly where the user placed them
     const chord = (row.chord || '').replace(/\s+$/,'');
     const lyric = (row.text || '').replace(/\s+$/,'');
     if (!chord && !lyric) return;
-    parts.push(
-      `<pre class="sheet-pair"><span class="sheet-chord">${escHtml(chord)}</span>\n<span class="sheet-lyric">${escHtml(lyric)}</span></pre>`
-    );
+    const lab = first && label ? `<span class="sheet-label">${escHtml(label)}</span>` : escHtml(pad);
+    first = false;
+    if (chord && !lyric) {
+      // Chords only (Intro / Solo / Ending): label + chords on one line
+      parts.push(`<pre class="sheet-pair">${lab}<span class="sheet-chord">${escHtml(chord)}</span></pre>`);
+    } else {
+      // Chords above the lyric, lyric line starts after the label
+      parts.push(`<pre class="sheet-pair">${escHtml(pad)}<span class="sheet-chord">${escHtml(chord)}</span>\n${lab}<span class="sheet-lyric">${escHtml(lyric)}</span></pre>`);
+    }
   });
   return parts.join('\n');
 }
@@ -2948,7 +3018,8 @@ function printChordSheet(){
   .sheet-body { column-gap: 12px; }
   .sheet-section { color: #b91c1c; font-weight: 800; border-left: 4px solid #b91c1c; padding-left: 6px; margin: .15em 0 0; break-after: avoid; }
   .sheet-pair { font-family: ui-monospace,Consolas,"Courier New",monospace; font-size: 1em; white-space: pre; margin-bottom: .08em; break-inside: avoid; }
-  .sheet-chord { color: #7c2d12; font-weight: 900; -webkit-text-stroke: .045em currentColor; }
+  .sheet-label { color: #b91c1c; font-weight: 900; -webkit-text-stroke: .05em currentColor; }
+  .sheet-chord { font-family: "DejaVu Sans Mono","Roboto Mono",Menlo,"SF Mono",Consolas,monospace; color: #7c2d12; font-weight: 900; -webkit-text-stroke: .06em currentColor; }
   .sheet-lyric { font-weight: 700; }
   @page { size: A4; margin: 4mm; }
 </style>
