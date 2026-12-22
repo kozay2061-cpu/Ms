@@ -2995,6 +2995,14 @@ function fitOnePage(doc){
   page.style.fontSize = (best.size || 7) + 'px';
 }
 
+function getDiagramPrintSize(){
+  try {
+    const v = parseInt(localStorage.getItem('aimusic_diagSize'), 10);
+    if (!isNaN(v) && v >= 0 && v <= 160) return v;
+  } catch(e){}
+  return 50;
+}
+
 function printChordSheet(){
   if (!sheetLines.length) {
     setSheetStatus('ပရင့်ထုတ်ရန် Chord Sheet မရှိသေးပါ။', true);
@@ -3019,6 +3027,7 @@ function printChordSheet(){
     </div>`;
   }).filter(Boolean).join('');
 
+  const diagPx = getDiagramPrintSize();
   const sheetBodyHTML = sheetLinesToPrintHTML();
 
   const html = `<!DOCTYPE html>
@@ -3037,7 +3046,7 @@ function printChordSheet(){
   .meta span { margin: 0 6px; }
   .diagrams { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin-bottom: 2px; }
   .chord-box { border: 1px solid #999; border-radius: 4px; padding: 2px; }
-  .chord-box svg { display: block; width: calc(24px + 1em); height: auto; }
+  .chord-box svg { display: block; width: ${diagPx}px; height: auto; }
   .sheet-body { column-gap: 12px; }
   .sheet-section { color: #b91c1c; font-weight: 800; border-left: 4px solid #b91c1c; padding-left: 6px; margin: .15em 0 0; break-after: avoid; }
   .sheet-pair { font-family: ui-monospace,Consolas,"Courier New",monospace; font-size: 1em; white-space: pre; margin-bottom: .08em; break-inside: avoid; }
@@ -3063,7 +3072,7 @@ function printChordSheet(){
     </div>
   </div>
 
-  ${diagrams ? `<div class="diagrams">${diagrams}</div>` : ''}
+  ${diagrams && diagPx > 0 ? `<div class="diagrams">${diagrams}</div>` : ''}
   <div class="sheet-body">
     ${sheetBodyHTML}
   </div>
@@ -3135,6 +3144,21 @@ if(cpyBtn && !$('printSheetBtn')){
   pb.style.cssText = 'padding:9px 18px;background:#10b981;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:bold;margin-left:8px;';
   pb.onclick = printChordSheet;
   cpyBtn.parentNode.appendChild(pb);
+
+  // Chord diagram size control (print only). 0 = hide diagrams
+  const sizeWrap = document.createElement('div');
+  sizeWrap.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px;color:#cbd5e1;';
+  const sizeLabel = document.createElement('span');
+  const sizeInput = document.createElement('input');
+  sizeInput.type = 'range'; sizeInput.min = '0'; sizeInput.max = '140'; sizeInput.step = '2';
+  sizeInput.style.cssText = 'flex:1;max-width:260px;';
+  sizeInput.value = String(getDiagramPrintSize());
+  const showSize = () => { sizeLabel.textContent = 'Chord diagram အရွယ် (ပရင့်): ' + (sizeInput.value === '0' ? 'ဖျောက်' : sizeInput.value + 'px'); };
+  sizeInput.oninput = () => { try { localStorage.setItem('aimusic_diagSize', sizeInput.value); } catch(e){} showSize(); };
+  showSize();
+  sizeWrap.appendChild(sizeLabel);
+  sizeWrap.appendChild(sizeInput);
+  cpyBtn.parentNode.appendChild(sizeWrap);
 }
 
 // Auto-restore last edited chord sheet
