@@ -2588,6 +2588,14 @@ function addSheetLineAfter(idx) {
   saveSheetLinesAuto();
   renderSheetEditor();
 }
+function addSheetSectionAt(idx) {
+  const name = (prompt('Section နာမည် (ဥပမာ - Intro, Verse, Chorus, Solo)', 'Verse') || '').trim();
+  if (!name) return;
+  pushSheetUndo();
+  sheetLines.splice(idx, 0, { type: 'section', section: name });
+  saveSheetLinesAuto();
+  renderSheetEditor();
+}
 function addSheetSection() {
   const name = (prompt('Section နာမည် (ဥပမာ - Intro, Verse, Chorus, Solo)', 'Verse') || '').trim();
   if (!name) return;
@@ -2705,10 +2713,12 @@ function renderSheetEditor() {
     };
 
     const addBtn = sheetBtn('+', 'ဤစာကြောင်းအောက်မှာ စာကြောင်းအသစ် ထည့်မည်', () => addSheetLineAfter(idx), 'padding:2px 8px;font-size:14px;line-height:1.2;');
+    const secBtn = sheetBtn('§', 'ဤစာကြောင်းအပေါ်မှာ Section အသစ် ထည့်မည် (ဒီစာကြောင်းကစပြီး section အသစ်ဖြစ်မည်)', () => addSheetSectionAt(idx), 'padding:2px 8px;font-size:13px;line-height:1.2;color:#f87171;');
     const btnCol = document.createElement('div');
     btnCol.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
     btnCol.appendChild(del);
     btnCol.appendChild(addBtn);
+    btnCol.appendChild(secBtn);
     if (sheetFocusIdx === idx) { sheetFocusIdx = null; setTimeout(() => { chordLine.focus(); chordLine.scrollIntoView({block:'center'}); }, 30); }
     block.appendChild(textCol);
     block.appendChild(btnCol);
@@ -2960,10 +2970,23 @@ function fitOnePage(doc){
   const sheet = page.querySelector('.sheet-body');
   const fits = () => page.offsetHeight <= 1075 &&
     Array.from(sheet.querySelectorAll('.sheet-pair')).every(p => p.scrollWidth <= p.clientWidth + 1);
+  // Chords are 80% of the lyric size; letter-spacing keeps each chord
+  // exactly above its lyric character (same column width as the lyric font).
+  page.style.setProperty('--cls', '0');
+  page.style.fontSize = '100px';
+  const probe = doc.createElement('pre');
+  probe.className = 'sheet-pair';
+  probe.style.cssText = 'position:absolute;visibility:hidden;left:0;top:0;';
+  probe.innerHTML = '<span class="sheet-lyric">' + 'M'.repeat(40) + '</span><br><span class="sheet-chord">' + 'M'.repeat(40) + '</span>';
+  page.appendChild(probe);
+  const lw = probe.querySelector('.sheet-lyric').getBoundingClientRect().width / 40;
+  const cw = probe.querySelector('.sheet-chord').getBoundingClientRect().width / 40;
+  page.removeChild(probe);
+  if (lw > 0 && cw > 0) page.style.setProperty('--cls', ((lw - cw) / 80) + 'em');
   let best = { size: 0, cols: 1 };
   [1, 2].forEach(cols => {
     sheet.style.columnCount = cols;
-    for(let size = 48; size >= 7; size -= 0.5){
+    for(let size = 20; size >= 7; size -= 0.5){
       page.style.fontSize = size + 'px';
       if(fits()){ if(size > best.size) best = { size, cols }; break; }
     }
@@ -3009,17 +3032,17 @@ function printChordSheet(){
   body { font-family: "Noto Sans Myanmar","Myanmar Text",system-ui,sans-serif; color: #000; background: #fff; }
   #page { width: 756px; margin: 0 auto; font-size: 20px; line-height: 1.15; }
   .header { border-bottom: 2px solid #222; padding-bottom: 4px; margin-bottom: 6px; text-align: center; }
-  .header h1 { font-size: 24px; line-height: 1.4; }
-  .meta { font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .header h1 { font-size: 1.25em; line-height: 1.4; }
+  .meta { font-size: .7em; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .meta span { margin: 0 6px; }
   .diagrams { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin-bottom: 2px; }
   .chord-box { border: 1px solid #999; border-radius: 4px; padding: 2px; }
-  .chord-box svg { display: block; width: 50px; height: auto; }
+  .chord-box svg { display: block; width: calc(24px + 1em); height: auto; }
   .sheet-body { column-gap: 12px; }
   .sheet-section { color: #b91c1c; font-weight: 800; border-left: 4px solid #b91c1c; padding-left: 6px; margin: .15em 0 0; break-after: avoid; }
   .sheet-pair { font-family: ui-monospace,Consolas,"Courier New",monospace; font-size: 1em; white-space: pre; margin-bottom: .08em; break-inside: avoid; }
   .sheet-label { color: #b91c1c; font-weight: 900; -webkit-text-stroke: .05em currentColor; }
-  .sheet-chord { font-family: "DejaVu Sans Mono","Roboto Mono",Menlo,"SF Mono",Consolas,monospace; color: #7c2d12; font-weight: 900; -webkit-text-stroke: .06em currentColor; }
+  .sheet-chord { font-size: .8em; letter-spacing: var(--cls, 0); font-family: "DejaVu Sans Mono","Roboto Mono",Menlo,"SF Mono",Consolas,monospace; color: #7c2d12; font-weight: 900; -webkit-text-stroke: .06em currentColor; }
   .sheet-lyric { font-weight: 700; }
   @page { size: A4; margin: 4mm; }
 </style>
